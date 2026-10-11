@@ -1,0 +1,219 @@
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -5,6 +5,7 @@
+ #define BASE_IMPL
+ #include "BaseInput.h"
+ #include <string>
++#include <unordered_map>
+ 
+ #include <convert.h>
+ 
+@@ -762,6 +763,9 @@
+ 	}
+ }
+ 
++// Track only Alyx inventory bindings; do not assume a fixed dominant hand.
++static std::unordered_map<std::string, std::set<XrPath>> alyxInventoryBindingHands;
++
+ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::string& bindingsPath)
+ {
+ 	OOVR_LOGF("Loading bindings for %s", profile.GetPath().c_str());
+@@ -939,6 +943,17 @@
+ 				XrPath path;
+ 				OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, pathStr.c_str(), &path));
+ 				bindings.push_back(XrActionSuggestedBinding{ action->xr, path });
++				if (action->fullName == "/actions/weapon/in/showinventory"
++				    || action->fullName == "/actions/weapon/in/showinventorycontinuous") {
++					const auto inputOffset = pathStr.find("/input/");
++					const std::string handName = pathStr.substr(0, inputOffset);
++					if (inputOffset != std::string::npos
++					    && (handName == "/user/hand/left" || handName == "/user/hand/right")) {
++						XrPath handPath = XR_NULL_PATH;
++						OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, handName.c_str(), &handPath));
++						alyxInventoryBindingHands[profile.GetPath() + ":" + action->fullName].insert(handPath);
++					}
++				}
+ 			}
+ 		}
+ 
+@@ -1034,6 +1049,10 @@
+ 	OOVR_FAILED_XR_ABORT(xrSuggestInteractionProfileBindings(xr_instance, &suggestedBindings));
+ }
+ 
++// Remember the physical hand in each Alyx teleport
++// D-pad binding before its input path is reduced to an internal parent name.
++static std::unordered_map<std::string, XrPath> alyxTeleportDpadHands;
++
+ void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles)
+ {
+ 	// special case for dpad: we need to create additional inputs and read them ourselves
+@@ -1066,6 +1085,16 @@
+ 	std::string parentName = importBasePath + "-" + end + "-dpad-parent";
+ 	for (const auto& str : to_delete) {
+ 		parentName.replace(parentName.find(str), str.size(), "");
++	}
++
++	if (action->fullName == "/actions/move/in/teleport") {
++		const auto inputPos = importBasePath.find("/input/");
++		const std::string handPath = importBasePath.substr(0, inputPos);
++		if (inputPos != std::string::npos && (handPath == "/user/hand/left" || handPath == "/user/hand/right")) {
++			XrPath boundHand = XR_NULL_PATH;
++			OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, handPath.c_str(), &boundHand));
++			alyxTeleportDpadHands[parentName] = boundHand;
++		}
+ 	}
+ 
+ 	XrActionCreateInfo info{ XR_TYPE_ACTION_CREATE_INFO };
+@@ -1372,6 +1401,21 @@
+ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Action& action, const XrActionStateGetInfo* getInfo, XrActionStateBoolean* state)
+ {
+ 	const auto& perProfileData = action.perProfileData.contains(profile) ? action.perProfileData[profile] : Action::defaultActionData;
++	if (profile && getInfo->subactionPath != XR_NULL_PATH
++	    && (action.fullName == "/actions/weapon/in/showinventory"
++	        || action.fullName == "/actions/weapon/in/showinventorycontinuous")
++	    && perProfileData.dpadBindings.empty() && perProfileData.dclickBindings.empty()
++	    && perProfileData.forcedSubactionPaths.empty()) {
++		const auto bound = alyxInventoryBindingHands.find(profile->GetPath() + ":" + action.fullName);
++		if (bound != alyxInventoryBindingHands.end() && !bound->second.contains(getInfo->subactionPath)) {
++			state->currentState = XR_FALSE;
++			state->isActive = XR_FALSE;
++			state->changedSinceLastSync = XR_FALSE;
++			state->lastChangeTime = 0;
++			state->next = nullptr;
++			return XR_SUCCESS;
++		}
++	}
+ 	for (auto forced_path : perProfileData.forcedSubactionPaths) {
+ 		if (forced_path != getInfo->subactionPath)
+ 			continue;
+@@ -1383,6 +1427,29 @@
+ 		state->changedSinceLastSync = XR_FALSE; // TODO: is initial rising edge needed for first query?
+ 
+ 		return XR_SUCCESS;
++	}
++
++	// Restrict Alyx teleport input to the hand specified by its D-pad binding.
++	// Do not trust isActive from an unbound float action or D-pad parent for
++	// the other physical hand. Unknown/mixed double-click bindings are untouched.
++	if (action.fullName == "/actions/move/in/teleport"
++	    && !perProfileData.dpadBindings.empty() && perProfileData.dclickBindings.empty()) {
++		bool allHandsKnown = true;
++		bool matchesHand = false;
++		for (const auto& entry : perProfileData.dpadBindings) {
++			const auto bound = alyxTeleportDpadHands.find(entry.first);
++			if (bound == alyxTeleportDpadHands.end())
++				allHandsKnown = false;
++			else if (bound->second == getInfo->subactionPath)
++				matchesHand = true;
++		}
++		if (allHandsKnown && !matchesHand) {
++			state->currentState = XR_FALSE;
++			state->isActive = XR_FALSE;
++			state->changedSinceLastSync = XR_FALSE;
++			state->lastChangeTime = 0;
++			return XR_SUCCESS;
++		}
+ 	}
+ 
+ 	// If an action is bound to a dpad or dclick action in every profile, action.xr will be XR_NULL_HANDLE
+@@ -1621,7 +1688,31 @@
+ 		pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
+ 	}
+ 
+-	if (pActionData->bActive) {
++	if (act->fullName == "/actions/move/in/teleport"
++	    || act->fullName == "/actions/weapon/in/showinventory"
++	    || act->fullName == "/actions/weapon/in/showinventorycontinuous") {
++		// Alyx reads this action separately for each hand. A shared previousState
++		// alternates between left=true and right=false while only left is held.
++		// Keep transition history per action and canonical device restriction.
++		struct TeleportHistory {
++			bool initialized = false;
++			bool state = false;
++			bool changed = false;
++			uint64_t serial = 0;
++		};
++		static std::unordered_map<VRActionHandle_t, std::unordered_map<XrPath, TeleportHistory>> histories;
++		const XrPath restriction = ulRestrictToDevice
++		    ? cast_IVH(ulRestrictToDevice)->devicePath : XR_NULL_PATH;
++		auto& history = histories[action][restriction];
++		if (!history.initialized || history.serial != syncSerialDigital) {
++			history.changed = pActionData->bActive && (history.state != pActionData->bState);
++			history.state = pActionData->bActive && pActionData->bState;
++			history.serial = syncSerialDigital;
++			history.initialized = true;
++
++		}
++		pActionData->bChanged = history.changed;
++	} else if (pActionData->bActive) {
+ 		if (syncSerialDigital > act->previousSerial) {
+ 			const float fState = pActionData->bState ? 1.0f : 0.0f;
+ 			act->deltaState.x = fState - act->previousState.x;
+@@ -2306,9 +2397,30 @@
+ 	}
+ 
+ 	if (act->type == ActionType::Skeleton || act->type == ActionType::Pose) {
+-		// TODO what should this do?
+-		OOVR_SOFT_ABORT("Skeleton and pose action origins not implemented, returning error");
+-		return VRInputError_InvalidHandle;
++		ZeroMemory(originsOut, originOutCount * sizeof(*originsOut));
++		uint32_t written = 0;
++		for (int handNum = 0; handNum < 2; ++handNum) {
++			const auto hand = handNum == 0 ? ITrackedDevice::HAND_LEFT : ITrackedDevice::HAND_RIGHT;
++			if (act->type == ActionType::Skeleton && act->skeletalHand != hand)
++				continue;
++			const auto dev = BackendManager::Instance().GetDeviceByHand(hand);
++			if (!dev)
++				continue;
++			if (act->type == ActionType::Pose) {
++				const auto* profile = dev->GetInteractionProfile();
++				const auto& poseBindings = handNum == 0 ? act->poseBindingsLeft : act->poseBindingsRight;
++				if (!profile || poseBindings.find(profile) == poseBindings.end())
++					continue;
++			}
++			if (written >= originOutCount)
++				return vr::VRInputError_MaxCapacityReached;
++			const auto error = GetInputSourceHandle(allSubactionPathNames[handNum].c_str(), &originsOut[written]);
++			if (error != vr::VRInputError_None)
++				return error;
++			++written;
++
++		}
++		return vr::VRInputError_None;
+ 	}
+ 
+ 	ZeroMemory(originsOut, originOutCount * sizeof(*originsOut));
+@@ -2420,7 +2532,13 @@
+ 		return vr::VRInputError_InvalidHandle;
+ 
+ 	info->trackedDeviceIndex = dev->DeviceIndex();
+-	info->devicePath = origin;
++
++	// The origin may identify a component (e.g. a joystick), whereas devicePath
++	// must identify the owning device (/user/hand/left or /user/hand/right).
++	const InputValueHandle* originHandle = cast_IVH(origin);
++	const auto pathError = GetInputSourceHandle(originHandle->devicePathString.c_str(), &info->devicePath);
++	if (pathError != vr::VRInputError_None)
++		return pathError;
+ 	strcpy_arr(info->rchRenderModelComponentName, "getorigintrackeddeviceinfo_testing"); // TODO figure out how this should work
+ 
+ 	return VRInputError_None;
+--- a/OpenOVR/Misc/Input/OculusInteractionProfile.cpp
++++ b/OpenOVR/Misc/Input/OculusInteractionProfile.cpp
+@@ -112,6 +112,16 @@
+ 
+ 	this->leftHandGripTransform = glm::affineInverse(inverseGripTransformLeft);
+ 	this->rightHandGripTransform = glm::affineInverse(inverseGripTransformRight);
++
++	// Remove the fixed -20.6 degree pitch correction for this runtime setup.
++	// Preserve the already computed translation column exactly.
++	// Applies to this Oculus Touch profile only; other profiles are unchanged.
++	for (int axis = 0; axis < 3; ++axis) {
++		glm::vec4 column(0.0f);
++		column[axis] = 1.0f;
++		this->leftHandGripTransform[axis] = column;
++		this->rightHandGripTransform[axis] = column;
++	}
+ 
+ 	// Set up the component transforms
+ 	this->leftComponentTransforms["base"] = GetMat4x4FromOriginAndEulerRotations(
