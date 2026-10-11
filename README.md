@@ -1,3 +1,11 @@
+# Alyx fixes for Wine / CrossOver
+
+Experimental fork tested with Half-Life: Alyx, Quest 3 and MoltenVR on macOS. Fixes teleport hand, right-stick weapon selection and controller pitch. Throwing remains unresolved.
+
+See [fixes, build and installation instructions](ALYX-WINE-CROSSOVER.md). The upstream download links below do not include these changes.
+
+---
+
 # OpenComposite (OpenXR) - Play SteamVR games without SteamVR!
 [![Discord](https://img.shields.io/discord/499733750209314816.svg?style=for-the-badge&logo=discord&label=discord)](https://discord.gg/zYA6Tzs)
 [![AppVeyor](https://img.shields.io/appveyor/ci/ZNix/openovr.svg?style=for-the-badge&logo=appveyor)](https://ci.appveyor.com/project/ZNix/openovr)
