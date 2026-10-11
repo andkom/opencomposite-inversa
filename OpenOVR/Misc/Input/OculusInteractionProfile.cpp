@@ -113,6 +113,16 @@ OculusTouchInteractionProfile::OculusTouchInteractionProfile()
 	this->leftHandGripTransform = glm::affineInverse(inverseGripTransformLeft);
 	this->rightHandGripTransform = glm::affineInverse(inverseGripTransformRight);
 
+	// Remove the fixed -20.6 degree pitch correction for this runtime setup.
+	// Preserve the already computed translation column exactly.
+	// Applies to this Oculus Touch profile only; other profiles are unchanged.
+	for (int axis = 0; axis < 3; ++axis) {
+		glm::vec4 column(0.0f);
+		column[axis] = 1.0f;
+		this->leftHandGripTransform[axis] = column;
+		this->rightHandGripTransform[axis] = column;
+	}
+
 	// Set up the component transforms
 	this->leftComponentTransforms["base"] = GetMat4x4FromOriginAndEulerRotations(
 	    { -0.0034, -0.0034, 0.1491 },
