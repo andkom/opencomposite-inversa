@@ -4,6 +4,7 @@
 #include "../OpenOVR/Misc/xrmoreutils.h"
 #include "../OpenOVR/Reimpl/BaseInput.h"
 #include "generated/static_bases.gen.h"
+#include "../OpenOVR/Misc/XrTimeMath.h"
 
 XrController::XrController(XrController::XrControllerType type, const InteractionProfile& profile)
     : type(type), profile(profile)
@@ -161,7 +162,23 @@ ITrackedDevice::TrackedDeviceType XrController::GetHand()
 	}
 }
 
-void XrController::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t* pose, ETrackingStateType trackingState)
+void XrController::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t *pose, ETrackingStateType trackingState)
+{
+	XrTime time = 0;
+	if (xr_gbl) {
+		time = trackingState == TrackingStateType_Rendering ? xr_gbl->GetBestTime() : xr_gbl->GetCurrentTime();
+		if (time <= 0) time = xr_gbl->GetBestTime(); // explicit frame-clock compatibility fallback
+	}
+	GetPoseAtTime(origin, pose, time);
+}
+
+void XrController::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t *pose,
+    ETrackingStateType, double absTime)
+{
+	GetPoseAtTime(origin, pose, xr_time_math::absolute(absTime).value_or(0));
+}
+
+void XrController::GetPoseAtTime(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t *pose, XrTime time)
 {
 	// Default to an invalid pose
 	ZeroMemory(pose, sizeof(*pose));
@@ -181,7 +198,7 @@ void XrController::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevice
 		pose->eTrackingResult = vr::TrackingResult_Running_OK;
 	}
 
-	// TODO do something with TrackingState
+	if (!xr_gbl || time <= 0) return;
 	XrSpace space = XR_NULL_HANDLE;
 
 	// Specifically use grip pose, since that's what InteractionProfile::GetGripToSteamVRTransform uses
@@ -193,42 +210,87 @@ void XrController::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevice
 	// Find the hand transform matrix, and include that
 	glm::mat4 transform = profile.GetGripToSteamVRTransform(GetHand());
 
-	if (xr_utils::PoseFromSpace(pose, space, origin, transform)) {
+	const XrSpace base = xr_space_from_tracking_origin(origin);
+	const XrSession session = xr_session.get();
+	std::lock_guard<std::mutex> motionLock(motionMutex);
+	const uint64_t originSerial = xr_gbl->poseHistoryResetSerial.load(std::memory_order_acquire);
+	const XrTime originChange = xr_gbl->poseHistoryResetTime.load(std::memory_order_relaxed);
+	XrTime sampleTime = input->GetSyncTime();
+	if (sampleTime <= 0) sampleTime = xr_gbl->GetBestTime();
+	const bool originChanged = originSerial != motionOriginSerial && (originChange <= 0 || sampleTime >= originChange);
+	if (base != motionBase || space != motionSpace || session != motionSession || originChanged) {
+		motionHistory.Clear(); motionSyncSerial = ~uint64_t(0); motionTime = 0;
+		motionBase = base; motionSpace = space; motionSession = session;
+		if (originChanged) motionOriginSerial = originSerial;
+	}
+	if (input->GetSyncSerial() != motionSyncSerial) {
+		XrSpaceVelocity sampledVelocity{XR_TYPE_SPACE_VELOCITY};
+		XrSpaceLocation sampledLocation{XR_TYPE_SPACE_LOCATION, &sampledVelocity};
+		if (sampleTime > 0) {
+			const XrResult result = xrLocateSpace(space, base, sampleTime, &sampledLocation);
+			if (XR_FAILED(result)) sampledLocation.locationFlags = 0;
+			// Store the actual runtime query time, never a new host timestamp on
+			// an old/render-predicted physical sample. Observe once per action sync.
+			motionHistory.Observe(sampleTime, sampledLocation, sampledVelocity);
+		}
+		motionSyncSerial = input->GetSyncSerial(); motionTime = sampleTime;
+	}
+
+	XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
+	XrSpaceLocation location{XR_TYPE_SPACE_LOCATION, &velocity};
+	bool located = false;
+	if (time <= motionTime) located = motionHistory.Sample(time, location, velocity);
+	if (!located) {
+		const XrResult result = xrLocateSpace(space, base, time, &location);
+		located = XR_SUCCEEDED(result);
+		if (located) {
+			auto finite = [](const XrVector3f &v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
+			if (!finite(velocity.linearVelocity)) velocity.velocityFlags &= ~XR_SPACE_VELOCITY_LINEAR_VALID_BIT;
+			if (!finite(velocity.angularVelocity)) velocity.velocityFlags &= ~XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
+			XrSpaceLocation measuredLocation{XR_TYPE_SPACE_LOCATION};
+			XrSpaceVelocity measuredVelocity{XR_TYPE_SPACE_VELOCITY};
+			if (time >= motionTime && time-motionTime <= 100000000 &&
+			    motionHistory.Sample(motionTime, measuredLocation, measuredVelocity)) {
+				// Future rendering queries are never derivative-history samples.
+				// Only missing fields can use the last genuinely measured velocity.
+				if (!(velocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) &&
+				    (measuredVelocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT)) {
+					velocity.linearVelocity = measuredVelocity.linearVelocity;
+					velocity.velocityFlags |= XR_SPACE_VELOCITY_LINEAR_VALID_BIT;
+				}
+				if (!(velocity.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT) &&
+				    (measuredVelocity.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT)) {
+					velocity.angularVelocity = measuredVelocity.angularVelocity;
+					velocity.velocityFlags |= XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
+				}
+			}
+		}
+	}
+	if (located && xr_utils::PoseFromLocation(pose, location, velocity, transform)) {
 		isPoseFromHandTracking = false;
 		return;
 	}
-
-	// Fallback to pose from hand tracking if the controller one isn't valid
-	GetPoseFromHandTracking(input, pose);
+	GetPoseFromHandTracking(input, pose, origin, time);
 	isPoseFromHandTracking = true;
 }
 
-void XrController::GetPoseFromHandTracking(BaseInput* input, vr::TrackedDevicePose_t* pose)
+void XrController::GetPoseFromHandTracking(BaseInput *input, vr::TrackedDevicePose_t *pose,
+    vr::ETrackingUniverseOrigin origin, XrTime time)
 {
-	if (!xr_gbl->handTrackingProperties.supportsHandTracking)
-		return;
-
-	if (!input->handTrackers[(int)GetHand()])
-		return;
-
-	XrHandJointsLocateInfoEXT locateInfo = { XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT };
-	locateInfo.baseSpace = xr_gbl->floorSpace;
-	locateInfo.time = xr_gbl->GetBestTime();
-
-	XrHandJointVelocitiesEXT velocities = { XR_TYPE_HAND_JOINT_VELOCITIES_EXT };
+	if (!xr_gbl->handTrackingProperties.supportsHandTracking || !input->handTrackers[(int)GetHand()]) return;
+	XrHandJointsLocateInfoEXT locateInfo{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
+	locateInfo.baseSpace = xr_space_from_tracking_origin(origin);
+	locateInfo.time = time;
+	XrHandJointVelocitiesEXT velocities{XR_TYPE_HAND_JOINT_VELOCITIES_EXT};
 	velocities.jointCount = XR_HAND_JOINT_COUNT_EXT;
 	std::vector<XrHandJointVelocityEXT> jointVelocities(velocities.jointCount);
 	velocities.jointVelocities = jointVelocities.data();
-
-	XrHandJointLocationsEXT locations = { XR_TYPE_HAND_JOINT_LOCATIONS_EXT };
+	XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
 	locations.jointCount = XR_HAND_JOINT_COUNT_EXT;
 	std::vector<XrHandJointLocationEXT> jointLocations(locations.jointCount);
-	locations.jointLocations = jointLocations.data();
-	locations.next = &velocities;
-
-	OOVR_FAILED_XR_ABORT(xr_ext->xrLocateHandJointsEXT(input->handTrackers[(int)GetHand()], &locateInfo, &locations));
-
-	xr_utils::PoseFromHandTracking(pose, locations, velocities, GetHand() == HAND_RIGHT);
+	locations.jointLocations = jointLocations.data(); locations.next = &velocities;
+	const XrResult result = xr_ext->xrLocateHandJointsEXT(input->handTrackers[(int)GetHand()], &locateInfo, &locations);
+	if (XR_SUCCEEDED(result)) xr_utils::PoseFromHandTracking(pose, locations, velocities, GetHand() == HAND_RIGHT);
 }
 
 vr::ETrackedDeviceClass XrController::GetTrackedDeviceClass()
