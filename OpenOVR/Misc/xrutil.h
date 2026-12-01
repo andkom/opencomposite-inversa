@@ -2,7 +2,9 @@
 
 #include "generated/interfaces/vrtypes.h"
 #include <array>
+#include <atomic>
 #include <mutex>
+#include <optional>
 #include <openxr/openxr.h>
 #include <shared_mutex>
 #include <unordered_map>
@@ -71,11 +73,17 @@ public:
 	 * Zero or negative values for XrTime will result in XR_ERROR_TIME_INVALID so initialise to 1.
 	 */
 	XrTime latestTime = 1;
+	std::atomic<uint64_t> poseHistoryResetSerial{0};
+	std::atomic<XrTime> poseHistoryResetTime{0};
 
 	/**
 	 * Returns nextPredictedFrameTime if available, otherwise returns latestTime.
 	 */
 	XrTime GetBestTime();
+
+	// Runtime-converted monotonic time. Zero means no enabled conversion is available.
+	XrTime GetCurrentTime();
+	std::optional<XrTime> GetTimeRelativeToNow(double seconds);
 
 	/**
 	 * Returns a XruCachedViews containing the cached result of a xrLocateViews call with the specified space.
