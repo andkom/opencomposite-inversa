@@ -770,6 +770,10 @@ void XrBackend::PumpEvents()
 				break;
 			}
 			case XR_SESSION_STATE_STOPPING: {
+				if (xr_gbl) {
+					xr_gbl->poseHistoryResetTime.store(0, std::memory_order_relaxed);
+					xr_gbl->poseHistoryResetSerial.fetch_add(1, std::memory_order_release);
+				}
 				// End the session. The session is still valid and we can still query some information
 				// from it, but we're not allowed to submit frames anymore. This is done when the engagement
 				// sensor detects the user has taken off the headset, for example.
@@ -795,6 +799,12 @@ void XrBackend::PumpEvents()
 			default:
 				// suppress clion warning about missing branches
 				break;
+			}
+		} else if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+			const auto *change = reinterpret_cast<const XrEventDataReferenceSpaceChangePending *>(&ev);
+			if (xr_gbl) {
+				xr_gbl->poseHistoryResetTime.store(change->changeTime, std::memory_order_relaxed);
+				xr_gbl->poseHistoryResetSerial.fetch_add(1, std::memory_order_release);
 			}
 		} else if (ev.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
 			UpdateInteractionProfile();
