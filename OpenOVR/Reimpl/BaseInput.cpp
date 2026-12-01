@@ -1368,6 +1368,7 @@ EVRInputError BaseInput::UpdateActionState(VR_ARRAY_COUNT(unSetCount) VRActiveAc
 	syncInfo.countActiveActionSets = aas.size();
 	OOVR_FAILED_XR_ABORT(xrSyncActions(xr_session.get(), &syncInfo));
 	syncSerial++;
+	syncTime = xr_gbl->GetCurrentTime();
 
 	for (size_t i = 0; i < allSubactionPaths.size(); i++) {
 		auto handDevice = BackendManager::Instance().GetBackendInstance()->GetDeviceByHand(static_cast<ITrackedDevice::TrackedDeviceType>(i));
@@ -1396,6 +1397,7 @@ void BaseInput::InternalUpdate()
 	syncInfo.countActiveActionSets = 1;
 	OOVR_FAILED_XR_ABORT(xrSyncActions(xr_session.get(), &syncInfo));
 	syncSerial++;
+	syncTime = xr_gbl->GetCurrentTime();
 }
 
 XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Action& action, const XrActionStateGetInfo* getInfo, XrActionStateBoolean* state)
@@ -1652,6 +1654,15 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
 	return XR_SUCCESS;
 }
 
+// OpenXR action timestamps and the converted current time share one clock.
+// A runtime without clock conversion cannot provide a truthful event age.
+static float action_update_time(XrTime changed, XrTime now)
+{
+	if (changed <= 0 || now <= 0 || changed > now)
+		return 0.f;
+	return static_cast<float>(static_cast<double>(changed - now) * 1e-9);
+}
+
 EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigitalActionData_t* pActionData, uint32_t unActionDataSize,
     VRInputValueHandle_t ulRestrictToDevice)
 {
@@ -1662,6 +1673,11 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 
 	XrActionStateGetInfo getInfo = { XR_TYPE_ACTION_STATE_GET_INFO };
 	getInfo.action = act->xr;
+
+	const XrPath restriction = ulRestrictToDevice
+	    ? cast_IVH(ulRestrictToDevice)->devicePath : XR_NULL_PATH;
+	auto& history = act->digitalHistory[restriction];
+	XrPath selectedOrigin = XR_NULL_PATH;
 
 	// Unfortunately to implement activeOrigin we have to loop through and query each action state
 	for (size_t i = 0; i < allSubactionPaths.size(); i++) {
@@ -1674,53 +1690,34 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		XrActionStateBoolean state = { XR_TYPE_ACTION_STATE_BOOLEAN };
 		OOVR_FAILED_XR_ABORT(getBooleanOrDpadData(handInteractionProfiles[i], *act, &getInfo, &state));
 
+		if (!state.isActive)
+			continue;
+
 		// If the subaction isn't set, or it was set but not active, or it was set
 		// but the state was false and it's not now, then override it.
 		const bool nowActive = state.isActive && !pActionData->bActive;
 		const bool nowSet = state.currentState && !pActionData->bState;
-		if (!nowActive && !nowSet)
+		const bool retainOrigin = !state.currentState && !pActionData->bState && subactionPath == history.origin;
+		if (!nowActive && !nowSet && !retainOrigin)
 			continue;
 
+		selectedOrigin = subactionPath;
 		pActionData->bState = state.currentState;
 		pActionData->bActive = state.isActive;
 		pActionData->bChanged = state.changedSinceLastSync;
-		// TODO implement fUpdateTime
+		pActionData->fUpdateTime = action_update_time(state.lastChangeTime, xr_gbl->GetCurrentTime());
 		pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
 	}
 
-	if (act->fullName == "/actions/move/in/teleport"
-	    || act->fullName == "/actions/weapon/in/showinventory"
-	    || act->fullName == "/actions/weapon/in/showinventorycontinuous") {
-		// Alyx reads this action separately for each hand. A shared previousState
-		// alternates between left=true and right=false while only left is held.
-		// Keep transition history per action and canonical device restriction.
-		struct TeleportHistory {
-			bool initialized = false;
-			bool state = false;
-			bool changed = false;
-			uint64_t serial = 0;
-		};
-		static std::unordered_map<VRActionHandle_t, std::unordered_map<XrPath, TeleportHistory>> histories;
-		const XrPath restriction = ulRestrictToDevice
-		    ? cast_IVH(ulRestrictToDevice)->devicePath : XR_NULL_PATH;
-		auto& history = histories[action][restriction];
-		if (!history.initialized || history.serial != syncSerialDigital) {
-			history.changed = pActionData->bActive && (history.state != pActionData->bState);
-			history.state = pActionData->bActive && pActionData->bState;
-			history.serial = syncSerialDigital;
-			history.initialized = true;
-
-		}
-		pActionData->bChanged = history.changed;
-	} else if (pActionData->bActive) {
-		if (syncSerialDigital > act->previousSerial) {
-			const float fState = pActionData->bState ? 1.0f : 0.0f;
-			act->deltaState.x = fState - act->previousState.x;
-			act->previousState.x = fState;
-			act->previousSerial = syncSerialDigital;
-		}
-		pActionData->bChanged |= act->deltaState.x != 0.0;
+	if (!history.initialized || history.serial != syncSerial) {
+		history.changed = pActionData->bChanged
+		    || (pActionData->bActive && history.state != pActionData->bState);
+		history.state = pActionData->bActive && pActionData->bState;
+		history.origin = selectedOrigin;
+		history.serial = syncSerial;
+		history.initialized = true;
 	}
+	pActionData->bChanged = history.changed;
 
 	// Note it's possible we didn't set any output if this action isn't bound to anything, just leave the
 	//  struct at it's default values.
@@ -1739,9 +1736,15 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 	XrActionStateGetInfo getInfo = { XR_TYPE_ACTION_STATE_GET_INFO };
 	getInfo.action = act->xr;
 
+	const XrPath restriction = ulRestrictToDevice
+	    ? cast_IVH(ulRestrictToDevice)->devicePath : XR_NULL_PATH;
+	auto& history = act->analogHistory[restriction];
+	XrPath selectedOrigin = XR_NULL_PATH;
+
 	// Only return the input with the greatest magnitude
 	float maxLengthSq = 0;
 	bool foundValidInput = false;
+	XrVector2f selectedState{};
 
 	for (size_t i = 0; i < allSubactionPaths.size(); i++) {
 		XrPath subactionPath = allSubactionPaths[i];
@@ -1761,38 +1764,32 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 				continue;
 
 			float length = fabs(state.currentState);
-			if (length < action_per_profile_data.deadzone)
-				continue;
-
 			// Avoid division by zero by checking if maxzone and deadzone are equal
 			if (std::abs(action_per_profile_data.maxzone - action_per_profile_data.deadzone) < std::numeric_limits<float>::epsilon())
 				continue;
 
 			length = (length - action_per_profile_data.deadzone) / (action_per_profile_data.maxzone - action_per_profile_data.deadzone);
-			length = std::min(1.0f, length); // Clamp to maximum of 1.0
+			length = std::clamp(length, 0.0f, 1.0f);
 
 			float currentState = state.currentState > 0.f ? length : -length;
 			float lengthSq = currentState * currentState;
 
-			if (lengthSq < maxLengthSq)
+			if (lengthSq < maxLengthSq || (foundValidInput && lengthSq == maxLengthSq && subactionPath != history.origin))
 				continue;
 
 			maxLengthSq = lengthSq;
 			foundValidInput = true;
+			selectedOrigin = subactionPath;
 
 			pActionData->x = currentState;
 			pActionData->y = 0;
 			pActionData->z = 0;
 			pActionData->bActive = state.isActive;
+			pActionData->fUpdateTime = action_update_time(state.lastChangeTime, xr_gbl->GetCurrentTime());
 			pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
 
-			if (syncSerial > act->previousSerial) {
-				act->deltaState.x = state.currentState - act->previousState.x;
-				act->previousState.x = state.currentState;
-				act->previousSerial = syncSerial;
-			}
+			selectedState = { state.currentState, 0 };
 
-			pActionData->deltaX = act->deltaState.x;
 			break;
 		}
 		case ActionType::Vector2: {
@@ -1805,15 +1802,12 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 			float lengthSq = state.currentState.x * state.currentState.x + state.currentState.y * state.currentState.y;
 			float length = std::sqrt(lengthSq);
 
-			if (length < action_per_profile_data.deadzone)
-				continue;
-
 			// Avoid division by zero by checking if maxzone and deadzone are equal
 			if (std::abs(action_per_profile_data.maxzone - action_per_profile_data.deadzone) < std::numeric_limits<float>::epsilon())
 				continue;
 
 			float normalizedLength = (length - action_per_profile_data.deadzone) / (action_per_profile_data.maxzone - action_per_profile_data.deadzone);
-			normalizedLength = std::min(1.0f, normalizedLength);
+			normalizedLength = std::clamp(normalizedLength, 0.0f, 1.0f);
 
 			// Calculate normalized vector components
 			float scale;
@@ -1829,28 +1823,22 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 
 			float normalizedLengthSq = normalizedState.x * normalizedState.x + normalizedState.y * normalizedState.y;
 
-			if (normalizedLengthSq < maxLengthSq)
+			if (normalizedLengthSq < maxLengthSq || (foundValidInput && normalizedLengthSq == maxLengthSq && subactionPath != history.origin))
 				continue;
 
 			maxLengthSq = normalizedLengthSq;
 			foundValidInput = true;
+			selectedOrigin = subactionPath;
 
 			pActionData->x = normalizedState.x;
 			pActionData->y = normalizedState.y;
 			pActionData->z = 0;
 			pActionData->bActive = state.isActive;
+			pActionData->fUpdateTime = action_update_time(state.lastChangeTime, xr_gbl->GetCurrentTime());
 			pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
 
-			if (syncSerial > act->previousSerial) {
-				act->deltaState.x = state.currentState.x - act->previousState.x;
-				act->deltaState.y = state.currentState.y - act->previousState.y;
-				act->previousState.x = state.currentState.x;
-				act->previousState.y = state.currentState.y;
-				act->previousSerial = syncSerial;
-			}
+			selectedState = state.currentState;
 
-			pActionData->deltaX = act->deltaState.x;
-			pActionData->deltaY = act->deltaState.y;
 			break;
 		}
 		case ActionType::Vector3:
@@ -1865,6 +1853,16 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 
 	if (!foundValidInput) {
 		pActionData->bActive = false;
+	} else {
+		if (!history.initialized || history.serial != syncSerial) {
+			history.delta = { selectedState.x - history.state.x, selectedState.y - history.state.y };
+			history.state = selectedState;
+			history.origin = selectedOrigin;
+			history.serial = syncSerial;
+			history.initialized = true;
+		}
+		pActionData->deltaX = history.delta.x;
+		pActionData->deltaY = history.delta.y;
 	}
 
 	return VRInputError_None;
@@ -1873,17 +1871,37 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 EVRInputError BaseInput::GetPoseActionData(VRActionHandle_t action, ETrackingUniverseOrigin eOrigin, float fPredictedSecondsFromNow,
     InputPoseActionData_t* pActionData, uint32_t unActionDataSize, VRInputValueHandle_t ulRestrictToDevice)
 {
+	const auto time = xr_gbl->GetTimeRelativeToNow(fPredictedSecondsFromNow);
+	if (!time) {
+		ZeroMemory(pActionData, unActionDataSize);
+		return VRInputError_InvalidParam;
+	}
+	return GetPoseActionDataInternal(action, eOrigin, pActionData, unActionDataSize, ulRestrictToDevice,
+	    TrackingStateType_Prediction, static_cast<double>(*time) * 1e-9);
+}
+
+EVRInputError BaseInput::GetPoseActionDataInternal(VRActionHandle_t action, ETrackingUniverseOrigin eOrigin,
+    InputPoseActionData_t* pActionData, uint32_t unActionDataSize, VRInputValueHandle_t ulRestrictToDevice,
+    ETrackingStateType trackingState, double absoluteTime)
+{
 	GET_ACTION_FROM_HANDLE(act, action);
 
 	ZeroMemory(pActionData, unActionDataSize);
 	OOVR_FALSE_ABORT(unActionDataSize == sizeof(*pActionData));
+
+	auto locate = [&](const std::shared_ptr<ITrackedDevice>& device, vr::TrackedDevicePose_t* pose) {
+		if (trackingState == TrackingStateType_Prediction)
+			device->GetPose(eOrigin, pose, trackingState, absoluteTime);
+		else
+			device->GetPose(eOrigin, pose, trackingState);
+	};
 
 	if (act->type == ActionType::Skeleton) {
 		std::shared_ptr<ITrackedDevice> dev = BackendManager::Instance().GetDeviceByHand(act->skeletalHand);
 		if (!dev)
 			return vr::VRInputError_InvalidDevice;
 
-		dev->GetPose(eOrigin, &pActionData->pose, ETrackingStateType::TrackingStateType_Now);
+		locate(dev, &pActionData->pose);
 		pActionData->bActive = pActionData->pose.bPoseIsValid && pActionData->pose.bDeviceIsConnected;
 		pActionData->activeOrigin = vr::k_ulInvalidInputValueHandle; // TODO implement activeOrigin
 
@@ -1921,7 +1939,6 @@ EVRInputError BaseInput::GetPoseActionData(VRActionHandle_t action, ETrackingUni
 			continue;
 		const PoseBindingInfo& binding = bindingIter->second;
 
-		// TODO use predicted time
 
 		// Regardless of whether valid data is available, this action is bound
 		pActionData->bActive = true;
@@ -1930,7 +1947,7 @@ EVRInputError BaseInput::GetPoseActionData(VRActionHandle_t action, ETrackingUni
 		pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[handNum].c_str());
 
 		vr::TrackedDevicePose_t rawPose = {};
-		dev->GetPose(eOrigin, &rawPose, TrackingStateType_Now);
+		locate(dev, &rawPose);
 
 		if (rawPose.bPoseIsValid) {
 			glm::mat4 handMat = S2G_m34(rawPose.mDeviceToAbsoluteTracking);
@@ -1975,10 +1992,16 @@ EVRInputError BaseInput::GetPoseActionData(VRActionHandle_t action, ETrackingUni
 			pActionData->pose.bDeviceIsConnected = true;
 			pActionData->pose.eTrackingResult = rawPose.eTrackingResult;
 
-			// The velocity stays in the original coordinate system, no translation required
+			// Both vectors are in the tracking origin. Moving the component origin
+			// adds tangential velocity while preserving world angular velocity.
+			const glm::vec3 displacement(handMat[3][0] - rawPose.mDeviceToAbsoluteTracking.m[0][3],
+			    handMat[3][1] - rawPose.mDeviceToAbsoluteTracking.m[1][3],
+			    handMat[3][2] - rawPose.mDeviceToAbsoluteTracking.m[2][3]);
+			const glm::vec3 angular(rawPose.vAngularVelocity.v[0], rawPose.vAngularVelocity.v[1], rawPose.vAngularVelocity.v[2]);
+			const glm::vec3 offsetVelocity = glm::cross(angular, displacement);
 			pActionData->pose.vVelocity = rawPose.vVelocity;
-
-			// TODO what about angular velocity?
+			for (int axis = 0; axis < 3; axis++)
+				pActionData->pose.vVelocity.v[axis] += offsetVelocity[axis];
 			pActionData->pose.vAngularVelocity = rawPose.vAngularVelocity;
 		}
 
@@ -2000,7 +2023,8 @@ EVRInputError BaseInput::GetPoseActionDataRelativeToNow(VRActionHandle_t action,
 }
 EVRInputError BaseInput::GetPoseActionDataForNextFrame(VRActionHandle_t action, ETrackingUniverseOrigin eOrigin, InputPoseActionData_t* pActionData, uint32_t unActionDataSize, VRInputValueHandle_t ulRestrictToDevice)
 {
-	return GetPoseActionData(action, eOrigin, 0, pActionData, unActionDataSize, ulRestrictToDevice);
+	return GetPoseActionDataInternal(action, eOrigin, pActionData, unActionDataSize, ulRestrictToDevice,
+	    TrackingStateType_Rendering);
 }
 EVRInputError BaseInput::GetSkeletalActionData(VRActionHandle_t action, InputSkeletalActionData_t* pActionData, uint32_t unActionDataSize,
     VRInputValueHandle_t ulRestrictToDevice)
