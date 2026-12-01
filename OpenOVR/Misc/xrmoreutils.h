@@ -13,7 +13,10 @@
 
 namespace xr_utils {
 
+bool PoseFromLocation(vr::TrackedDevicePose_t *pose, const XrSpaceLocation &location,
+    const XrSpaceVelocity &velocity, std::optional<glm::mat4> extraTransform = {});
 bool PoseFromSpace(vr::TrackedDevicePose_t* pose, XrSpace space, vr::ETrackingUniverseOrigin origin,
-    std::optional<glm::mat4> extraTransform = {});
+    std::optional<glm::mat4> extraTransform = {}, std::optional<XrTime> requestedTime = {},
+    XrSpaceVelocity *rawVelocity = nullptr);
 void PoseFromHandTracking(vr::TrackedDevicePose_t* pose, XrHandJointLocationsEXT locations, XrHandJointVelocitiesEXT velocities, bool isRight);
 } // namespace xr_utils
