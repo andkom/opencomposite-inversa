@@ -115,7 +115,7 @@ XrExt::XrExt(XrGraphicsApiSupportedFlags apis, const std::vector<const char*>& e
 #undef XR_BIND_OPT
 }
 
-XrTime XrExt::CurrentTime() const
+XrTime XrExt::GetCurrentXrTime() const
 {
 	if (!pfnXrCurrentTime) return 0;
 	XrTime time = 0;
@@ -164,7 +164,7 @@ XrTime XrSessionGlobals::GetBestTime()
 
 XrTime XrSessionGlobals::GetCurrentTime()
 {
-	return xr_ext ? xr_ext->CurrentTime() : 0;
+	return xr_ext ? xr_ext->GetCurrentXrTime() : 0;
 }
 
 std::optional<XrTime> XrSessionGlobals::GetTimeRelativeToNow(double seconds)

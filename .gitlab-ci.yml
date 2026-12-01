@@ -32,6 +32,7 @@ ubuntu-build:
   stage: build
   image: ${UBUNTU_IMAGE}
   script:
+    - python3 scripts/test_x11_current_time.py
     - cmake -B build -S . -G "Unix Makefiles"
       -DERROR_ON_WARNING=ON
       -DOC_BACKTRACE=1

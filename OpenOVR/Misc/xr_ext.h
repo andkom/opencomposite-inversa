@@ -65,7 +65,7 @@ class XrExt {
 public:
 	XrExt(XrGraphicsApiSupportedFlags apis, const std::vector<const char*>& extensions);
 
-	XrTime CurrentTime() const;
+	XrTime GetCurrentXrTime() const;
 
 	bool G2Controller_Available() { return supportsG2Controller; }
 	bool xrGetVisibilityMaskKHR_Available() { return pfnXrGetVisibilityMaskKHR != nullptr; }
