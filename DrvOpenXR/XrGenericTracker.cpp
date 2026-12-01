@@ -3,6 +3,7 @@
 #include "../OpenOVR/Misc/xrmoreutils.h"
 #include "../OpenOVR/Reimpl/BaseInput.h"
 #include "../OpenOVR/convert.h"
+#include "../OpenOVR/Misc/XrTimeMath.h"
 
 XrGenericTracker::XrGenericTracker(const InteractionProfile& profile, XrXDevPropertiesMNDX properties, uint32_t index, XrSpace space)
     : profile(profile), xdevProperties(properties), genericTrackerIndex(index), genericTrackerSpace(space)
@@ -31,7 +32,20 @@ void XrGenericTracker::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDe
 		return;
 	}
 
-	xr_utils::PoseFromSpace(pose, genericTrackerSpace, origin, glm::identity<glm::mat4>());
+	XrTime time = trackingState == TrackingStateType_Rendering ? xr_gbl->GetBestTime() : xr_gbl->GetCurrentTime();
+	if (time <= 0) time = xr_gbl->GetBestTime();
+	xr_utils::PoseFromSpace(pose, genericTrackerSpace, origin, glm::identity<glm::mat4>(), time);
+}
+
+void XrGenericTracker::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t *pose,
+    ETrackingStateType, double absTime)
+{
+	ZeroMemory(pose, sizeof(*pose));
+	pose->bDeviceIsConnected = true;
+	pose->eTrackingResult = vr::TrackingResult_Running_OutOfRange;
+	const auto time = xr_time_math::absolute(absTime);
+	if (xr_gbl && genericTrackerSpace && time)
+		xr_utils::PoseFromSpace(pose, genericTrackerSpace, origin, {}, *time);
 }
 
 // Properties
