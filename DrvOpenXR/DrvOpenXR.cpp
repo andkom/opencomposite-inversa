@@ -216,6 +216,16 @@ IBackend* DrvOpenXR::CreateOpenXRBackend(const char* startupInfo)
 	if (availableExtensions.count(XR_EXT_DEBUG_UTILS_EXTENSION_NAME))
 		extensions.push_back(XR_EXT_DEBUG_UTILS_EXTENSION_NAME);
 
+	// Input release times must use the runtime's clock conversion, not the next
+	// predicted display timestamp (which can be one or more frames in the future).
+#ifdef _WIN32
+	if (availableExtensions.count("XR_KHR_win32_convert_performance_counter_time"))
+		extensions.push_back("XR_KHR_win32_convert_performance_counter_time");
+#else
+	if (availableExtensions.count("XR_KHR_convert_timespec_time"))
+		extensions.push_back("XR_KHR_convert_timespec_time");
+#endif
+
 	// If the visibility mask is available use it, otherwise no big deal
 	if (availableExtensions.count(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME))
 		extensions.push_back(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
