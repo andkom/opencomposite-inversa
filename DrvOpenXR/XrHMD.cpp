@@ -8,7 +8,9 @@
 #include "../OpenOVR/Misc/xrmoreutils.h"
 #include "../OpenOVR/Reimpl/BaseSystem.h"
 #include "../OpenOVR/convert.h"
+#include "../OpenOVR/Misc/XrTimeMath.h"
 #include "generated/static_bases.gen.h"
+#include <chrono>
 #include <thread>
 #include <mutex>
 
@@ -298,7 +300,6 @@ vr::HiddenAreaMesh_t XrHMD::GetHiddenAreaMesh(vr::EVREye eEye, vr::EHiddenAreaMe
 
 void XrHMD::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t* pose, ETrackingStateType trackingState)
 {
-	// TODO use ETrackingStateType
 
 	/* HACK: it would be cleaner to have the xr_gbl access behind a lock_shared, however in Sairento,
 	   the game may submit its first frame while simulataneously calling GetControllerStateWithPose,
@@ -320,7 +321,18 @@ void XrHMD::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t*
 		using namespace std::chrono_literals;
 		std::this_thread::sleep_for(20ms);
 	}
-	xr_utils::PoseFromSpace(pose, xr_gbl->viewSpace, origin);
+	XrTime time = trackingState == TrackingStateType_Rendering ? xr_gbl->GetBestTime() : xr_gbl->GetCurrentTime();
+	if (time <= 0) time = xr_gbl->GetBestTime();
+	ZeroMemory(pose, sizeof(*pose));
+	xr_utils::PoseFromSpace(pose, xr_gbl->viewSpace, origin, {}, time);
+}
+
+void XrHMD::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t *pose,
+    ETrackingStateType, double absTime)
+{
+	ZeroMemory(pose, sizeof(*pose));
+	const auto time = xr_time_math::absolute(absTime);
+	if (xr_gbl && time) xr_utils::PoseFromSpace(pose, xr_gbl->viewSpace, origin, {}, *time);
 }
 
 float XrHMD::GetIPD()
