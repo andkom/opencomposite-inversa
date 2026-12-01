@@ -38,6 +38,9 @@ public:
 	    vr::TrackedDevicePose_t* pose,
 	    ETrackingStateType trackingState) override;
 
+	void GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t *pose,
+	    ETrackingStateType trackingState, double absTime) override;
+
 	// from BaseSystem
 
 	void GetRecommendedRenderTargetSize(uint32_t* width, uint32_t* height) override;
