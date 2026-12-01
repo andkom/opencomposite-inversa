@@ -417,8 +417,12 @@ public: // INTERNAL FUNCTIONS
 	 * is current or not.
 	 */
 	inline uint64_t GetSyncSerial() const { return syncSerial; }
+	inline XrTime GetSyncTime() const { return syncTime; }
 
 private:
+	EVRInputError GetPoseActionDataInternal(VRActionHandle_t action, ETrackingUniverseOrigin origin,
+	    InputPoseActionData_t* data, uint32_t size, VRInputValueHandle_t restriction,
+	    ETrackingStateType trackingState, double absoluteTime = 0);
 	inline static std::string startupManifest;
 
 	enum class ActionRequirement {
@@ -650,20 +654,20 @@ private:
 		// The indexes match up with allSubactionPaths
 		std::vector<XrSpace> actionSpaces;
 
-		// Only used in float/vector actions, for calculating deltas
-		struct {
-			float x = 0;
-			float y = 0;
-			float z = 0;
-		} previousState;
-
-		// The syncSerial from when previousState was populated.
-		uint64_t previousSerial = 0;
-
-		struct {
-			float x = 0;
-			float y = 0;
-		} deltaState;
+		// Histories are independent for aggregate and hand-restricted reads.
+		struct DigitalHistory {
+			bool initialized = false, state = false, changed = false;
+			XrPath origin = XR_NULL_PATH;
+			uint64_t serial = 0;
+		};
+		struct AnalogHistory {
+			bool initialized = false;
+			XrVector2f state{}, delta{};
+			XrPath origin = XR_NULL_PATH;
+			uint64_t serial = 0;
+		};
+		std::unordered_map<XrPath, DigitalHistory> digitalHistory;
+		std::unordered_map<XrPath, AnalogHistory> analogHistory;
 
 		// If this is a pose action, we calculate it from the legacy pose inputs rather than giving it
 		// it's own OpenXR action, since it may need some special transforms to make it line up properly.
@@ -776,6 +780,7 @@ private:
 
 	// See GetSyncSerial
 	uint64_t syncSerial = 0;
+	XrTime syncTime = 0;
 
 	// For some reason, the behavior is different for digital input actions
 	uint64_t syncSerialDigital = 0;
