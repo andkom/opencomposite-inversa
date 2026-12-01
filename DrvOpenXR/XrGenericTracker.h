@@ -19,6 +19,9 @@ public:
 	    vr::TrackedDevicePose_t* pose,
 	    ETrackingStateType trackingState) override;
 
+	void GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t *pose,
+	    ETrackingStateType trackingState, double absTime) override;
+
 	vr::ETrackedDeviceClass GetTrackedDeviceClass() override;
 	const InteractionProfile* GetInteractionProfile() override;
 
