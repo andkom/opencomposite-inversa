@@ -65,6 +65,8 @@ class XrExt {
 public:
 	XrExt(XrGraphicsApiSupportedFlags apis, const std::vector<const char*>& extensions);
 
+	XrTime CurrentTime() const;
+
 	bool G2Controller_Available() { return supportsG2Controller; }
 	bool xrGetVisibilityMaskKHR_Available() { return pfnXrGetVisibilityMaskKHR != nullptr; }
 	bool xrMndxXdevSpace_Available() { return pfnxrCreateXDevSpaceMNDX != nullptr; }
@@ -208,6 +210,7 @@ public:
 #endif
 
 private:
+	PFN_xrVoidFunction pfnXrCurrentTime = nullptr;
 	PFN_xrGetVisibilityMaskKHR pfnXrGetVisibilityMaskKHR = nullptr;
 	PFN_xrCreateHandTrackerEXT pfnXrCreateHandTrackerExt = nullptr;
 	PFN_xrDestroyHandTrackerEXT pfnXrDestroyHandTrackerExt = nullptr;
