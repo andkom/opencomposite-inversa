@@ -11,9 +11,11 @@ void XrTrackedDevice::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDev
 	STUBBED();
 }
 
-void XrTrackedDevice::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t* pose, ETrackingStateType trackingState, double absTime)
+void XrTrackedDevice::GetPose(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t* pose, ETrackingStateType trackingState, double)
 {
-	STUBBED();
+	// Future device types that only implement the legacy method must retain
+	// their ordinary pose path instead of aborting on a timed system query.
+	GetPose(origin, pose, trackingState);
 }
 
 // Properties
