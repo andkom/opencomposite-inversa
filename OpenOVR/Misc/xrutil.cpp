@@ -5,6 +5,8 @@
 #include "Drivers/Backend.h"
 #include "convert.h"
 #include "xr_ext.h"
+#include "XrTimeMath.h"
+#include <ctime>
 
 XrInstance xr_instance = XR_NULL_HANDLE;
 SessionWrapper xr_session;
@@ -30,7 +32,13 @@ XrExt::XrExt(XrGraphicsApiSupportedFlags apis, const std::vector<const char*>& e
 	bool hasVisMask = false;
 	bool hasHandTracking = false;
 	bool xdevSpace = false;
+	bool hasTimeConversion = false;
 	for (const char* ext : extensions) {
+#ifdef _WIN32
+		if (strcmp(ext, "XR_KHR_win32_convert_performance_counter_time") == 0) hasTimeConversion = true;
+#else
+		if (strcmp(ext, "XR_KHR_convert_timespec_time") == 0) hasTimeConversion = true;
+#endif
 		if (strcmp(ext, XR_KHR_VISIBILITY_MASK_EXTENSION_NAME) == 0)
 			hasVisMask = true;
 		if (strcmp(ext, XR_EXT_HAND_TRACKING_EXTENSION_NAME) == 0)
@@ -43,6 +51,14 @@ XrExt::XrExt(XrGraphicsApiSupportedFlags apis, const std::vector<const char*>& e
 
 #define XR_BIND(name, function) OOVR_FAILED_XR_ABORT(xrGetInstanceProcAddr(xr_instance, #name, (PFN_xrVoidFunction*)&this->function))
 #define XR_BIND_OPT(name, function) xrGetInstanceProcAddr(xr_instance, #name, (PFN_xrVoidFunction*)&this->function)
+
+	if (hasTimeConversion) {
+#ifdef _WIN32
+		XR_BIND_OPT(xrConvertWin32PerformanceCounterToTimeKHR, pfnXrCurrentTime);
+#else
+		XR_BIND_OPT(xrConvertTimespecTimeToTimeKHR, pfnXrCurrentTime);
+#endif
+	}
 
 	if (hasVisMask)
 		XR_BIND_OPT(xrGetVisibilityMaskKHR, pfnXrGetVisibilityMaskKHR);
@@ -99,6 +115,24 @@ XrExt::XrExt(XrGraphicsApiSupportedFlags apis, const std::vector<const char*>& e
 #undef XR_BIND_OPT
 }
 
+XrTime XrExt::CurrentTime() const
+{
+	if (!pfnXrCurrentTime) return 0;
+	XrTime time = 0;
+#ifdef _WIN32
+	LARGE_INTEGER counter;
+	if (!QueryPerformanceCounter(&counter)) return 0;
+	using Convert = XrResult(XRAPI_PTR *)(XrInstance, const LARGE_INTEGER *, XrTime *);
+	const XrResult result = reinterpret_cast<Convert>(pfnXrCurrentTime)(xr_instance, &counter, &time);
+#else
+	struct timespec now{};
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+	using Convert = XrResult(XRAPI_PTR *)(XrInstance, const struct timespec *, XrTime *);
+	const XrResult result = reinterpret_cast<Convert>(pfnXrCurrentTime)(xr_instance, &now, &time);
+#endif
+	return XR_SUCCEEDED(result) && time > 0 ? time : 0;
+}
+
 XrSessionGlobals::XrSessionGlobals()
 {
 	XrReferenceSpaceCreateInfo spaceInfo{ XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
@@ -126,6 +160,24 @@ XrSessionGlobals::XrSessionGlobals()
 XrTime XrSessionGlobals::GetBestTime()
 {
 	return nextPredictedFrameTime > 1 ? nextPredictedFrameTime : latestTime;
+}
+
+XrTime XrSessionGlobals::GetCurrentTime()
+{
+	return xr_ext ? xr_ext->CurrentTime() : 0;
+}
+
+std::optional<XrTime> XrSessionGlobals::GetTimeRelativeToNow(double seconds)
+{
+	XrTime now = GetCurrentTime();
+	if (now <= 0) {
+		// Compatibility only: preserve the caller's offset relative to the
+		// runtime frame anchor when current-time conversion is unavailable.
+		// This is explicitly not a measured wall-clock "now".
+		OOVR_LOG_ONCE("OpenXR time conversion unavailable; relative poses use the frame-time anchor");
+		now = GetBestTime();
+	}
+	return xr_time_math::relative(now, seconds);
 }
 
 XruCachedViews XrSessionGlobals::GetCachedViews(XrSpace space)
