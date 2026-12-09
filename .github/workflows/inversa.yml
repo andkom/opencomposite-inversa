@@ -1,0 +1,81 @@
+name: inversa
+
+# Builds vrclient.so (Linux ARM64) for Inversa, MoltenVR's Linux runtime, the way Inversa's
+# `make opencomposite` does: clang + lld against Debian trixie. A v* tag publishes a release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    steps:
+      - name: Tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            clang lld cmake ninja-build python3 git ca-certificates file binutils \
+            libvulkan-dev libgl-dev libglx-dev libopengl-dev libegl-dev libgles-dev libglvnd-dev libx11-dev
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build
+        shell: bash
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/*) version="$(echo "$GITHUB_SHA" | cut -c1-7)-inversa-$GITHUB_REF_NAME" ;;
+            *) version="$(echo "$GITHUB_SHA" | cut -c1-7)-inversa" ;;
+          esac
+          CC=clang CXX=clang++ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld \
+            -DOC_VERSION="$version"
+          ninja -C build
+          mkdir -p dist && cp build/bin/linux64/vrclient.so dist/
+          cd dist && sha256sum vrclient.so > vrclient.so.sha256
+          file vrclient.so && cat vrclient.so.sha256
+          readelf -d vrclient.so | grep NEEDED
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vrclient-linuxarm64
+          path: dist/
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vrclient-linuxarm64
+          path: dist
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(cut -d' ' -f1 dist/vrclient.so.sha256)
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/vrclient.so"
+          cat > notes.md <<NOTES
+          OpenComposite for Half-Life: Alyx under Inversa (MoltenVR's Linux runtime): fixes throwing and gravity glove pulls. Source: this repository at \`$GITHUB_SHA\`.
+
+          \`vrclient.so\` SHA-256: \`$sha\`
+
+          Install (quit the game first; a MoltenVR or Inversa update may put the stock file back):
+
+          \`\`\`sh
+          d="\$HOME/Library/Application Support/MoltenVR/inversa-runtime/openvr/bin/linuxarm64"
+          curl -fL -o /tmp/vrclient.so "$url" \\
+            && echo "$sha  /tmp/vrclient.so" | shasum -a 256 -c \\
+            && { [ -e "\$d/vrclient.so.orig" ] || cp "\$d/vrclient.so" "\$d/vrclient.so.orig"; } \\
+            && cp /tmp/vrclient.so "\$d/vrclient.so"
+          \`\`\`
+
+          Undo: \`cp "\$d/vrclient.so.orig" "\$d/vrclient.so"\`
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md dist/vrclient.so dist/vrclient.so.sha256
