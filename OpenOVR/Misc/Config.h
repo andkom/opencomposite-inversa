@@ -18,6 +18,7 @@ public:
 	inline bool InitUsingVulkan() const { return initUsingVulkan; }
 	float HiddenMeshVerticalScale() const { return hiddenMeshVerticalScale; }
 	inline bool LogAllOpenVRCalls() const { return logAllOpenVRCalls; }
+	inline bool LegacyInputWithActionManifest() const { return legacyInputWithActionManifest; }
 
 private:
 	static int ini_handler(
@@ -38,6 +39,9 @@ private:
 	bool initUsingVulkan = false;
 	float hiddenMeshVerticalScale = 1.0f;
 	bool logAllOpenVRCalls = false;
+	// Return real legacy controller state (IVRSystem::GetControllerState) to applications that loaded an
+	// action manifest. Off by default: such applications receive a blank state, see GetLegacyControllerState.
+	bool legacyInputWithActionManifest = false;
 };
 
 extern Config oovr_global_configuration;

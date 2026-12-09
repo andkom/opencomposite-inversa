@@ -31,6 +31,7 @@
 #include <utility>
 
 #include "Misc/xrmoreutils.h"
+#include "Misc/Config.h"
 
 // Use RenderModels for the pose offsets, which are the same as component positions
 #include "BaseRenderModels.h"
@@ -2793,6 +2794,14 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 	int hand = DeviceIndexToHandId(controllerDeviceIndex);
 	if (hand == -1)
 		return false;
+
+	// Applications that loaded an action manifest read their input through IVRInput. Return a blank legacy
+	// state to them, like xrizer does: otherwise the raw buttons leak into games that still poll
+	// GetControllerState. Half-Life: Alyx does, and turns the player left whenever the left X button
+	// (k_EButton_A in the legacy state) is pressed.
+	if (hasLoadedActions && !usingLegacyInput && !oovr_global_configuration.LegacyInputWithActionManifest())
+		return true;
+
 	LegacyControllerActions& ctrl = legacyControllers[hand];
 
 	auto bindButton = [state](XrAction action, XrAction touch, int shift) {
