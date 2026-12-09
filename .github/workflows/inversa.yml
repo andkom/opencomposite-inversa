@@ -61,7 +61,7 @@ jobs:
           sha=$(cut -d' ' -f1 dist/vrclient.so.sha256)
           url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/vrclient.so"
           cat > notes.md <<NOTES
-          OpenComposite for Half-Life: Alyx under Inversa (MoltenVR's Linux runtime): fixes throwing and gravity glove pulls. Source: this repository at \`$GITHUB_SHA\`.
+          OpenComposite for Half-Life: Alyx under Inversa (MoltenVR's Linux runtime): fixes throwing and gravity glove pulls, and stops A and X from turning the player. Source: this repository at \`$GITHUB_SHA\`.
 
           \`vrclient.so\` SHA-256: \`$sha\`
 

@@ -1,6 +1,6 @@
 # OpenComposite for Inversa
 
-This branch builds `vrclient.so` (Linux ARM64) for [Inversa](https://github.com/112cxyz/inversa), the Linux runtime MoltenVR uses for Half-Life: Alyx. It fixes throwing objects and gravity glove pulls.
+This branch builds `vrclient.so` (Linux ARM64) for [Inversa](https://github.com/112cxyz/inversa), the Linux runtime MoltenVR uses for Half-Life: Alyx. It fixes throwing objects and gravity glove pulls, and stops A and X from turning the player.
 
 What it is:
 
