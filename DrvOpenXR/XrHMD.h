@@ -18,6 +18,14 @@
 #pragma warning(disable : 4250)
 #endif
 
+// OC_SHARED_FRUSTUM=1: the game is told one frustum for both eyes, the union of their fields,
+// and each eye's own part of the image is cropped back out on submit. Half-Life: Alyx sizes its
+// render target for the union of asymmetric eyes but draws each eye at the eye's own aspect; as
+// in VeRantyx (github.com/armax9/VeRantyx, MIT), which this follows.
+bool XrSharedFrustum();
+XrFovf XrRenderFov(vr::EVREye eye);                          // what the game renders each eye with
+void XrCropToEye(vr::EVREye eye, XrRect2Di& rect);           // that eye's part of a union image
+
 class XrHMD : public XrTrackedDevice, public IHMD {
 	const InteractionProfile* profile = nullptr;
 	std::shared_mutex profile_mutex;

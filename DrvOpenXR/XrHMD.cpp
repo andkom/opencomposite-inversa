@@ -12,10 +12,65 @@
 #include <thread>
 #include <mutex>
 
+bool XrSharedFrustum()
+{
+	static int on = -1;
+	if (on < 0) {
+		const char* e = getenv("OC_SHARED_FRUSTUM");
+		on = e && *e == '1';
+	}
+	return on;
+}
+
+static const std::array<XrView, XruEyeCount>& EyeViews()
+{
+	const XruCachedViews& cachedViews = xr_gbl->GetCachedViews(xr_gbl->seatedSpace);
+	OOVR_FALSE_ABORT(cachedViews.viewCount == XruEyeCount);
+	return cachedViews.views;
+}
+
+XrFovf XrRenderFov(vr::EVREye eye)
+{
+	if (eye < 0 || (int)eye >= 2)
+		eye = vr::Eye_Left;
+	const auto& views = EyeViews();
+	if (!XrSharedFrustum())
+		return views[eye].fov;
+	const XrFovf &l = views[0].fov, &r = views[1].fov;
+	return XrFovf{ std::min(l.angleLeft, r.angleLeft), std::max(l.angleRight, r.angleRight),
+		std::max(l.angleUp, r.angleUp), std::min(l.angleDown, r.angleDown) };
+}
+
+void XrCropToEye(vr::EVREye eye, XrRect2Di& rect)
+{
+	if (!XrSharedFrustum())
+		return;
+	XrFovf u = XrRenderFov(eye), e = EyeViews()[eye].fov;
+	float uw = tanf(u.angleRight) - tanf(u.angleLeft), uh = tanf(u.angleUp) - tanf(u.angleDown);
+	if (uw <= 0 || uh <= 0)
+		return;
+	// image row 0 is the top (up) edge; a flipped rect has a negative height and counts up from the bottom
+	float u0 = (tanf(e.angleLeft) - tanf(u.angleLeft)) / uw, u1 = (tanf(e.angleRight) - tanf(u.angleLeft)) / uw;
+	float v0 = (tanf(u.angleUp) - tanf(e.angleUp)) / uh, v1 = (tanf(u.angleUp) - tanf(e.angleDown)) / uh;
+	XrRect2Di r = rect;
+	rect.offset.x = r.offset.x + (int32_t)lroundf(u0 * r.extent.width);
+	rect.offset.y = r.offset.y + (int32_t)lroundf(v0 * r.extent.height);
+	rect.extent.width = (int32_t)lroundf((u1 - u0) * r.extent.width);
+	rect.extent.height = (int32_t)lroundf((v1 - v0) * r.extent.height);
+}
+
 void XrHMD::GetRecommendedRenderTargetSize(uint32_t* width, uint32_t* height)
 {
-	*width = (uint32_t)((float)xr_main_view(XruEyeLeft).recommendedImageRectWidth * oovr_global_configuration.SupersampleRatio());
-	*height = (uint32_t)((float)xr_main_view(XruEyeLeft).recommendedImageRectHeight * oovr_global_configuration.SupersampleRatio());
+	float w = (float)xr_main_view(XruEyeLeft).recommendedImageRectWidth * oovr_global_configuration.SupersampleRatio();
+	float h = (float)xr_main_view(XruEyeLeft).recommendedImageRectHeight * oovr_global_configuration.SupersampleRatio();
+	if (XrSharedFrustum()) {
+		// grown by the union's extra field, so each eye's part keeps its pixel density
+		XrFovf u = XrRenderFov(vr::Eye_Left), e = EyeViews()[0].fov;
+		w *= (tanf(u.angleRight) - tanf(u.angleLeft)) / (tanf(e.angleRight) - tanf(e.angleLeft));
+		h *= (tanf(u.angleUp) - tanf(u.angleDown)) / (tanf(e.angleUp) - tanf(e.angleDown));
+	}
+	*width = (uint32_t)w;
+	*height = (uint32_t)h;
 }
 
 // from BaseSystem
@@ -33,7 +88,7 @@ vr::HmdMatrix44_t XrHMD::GetProjectionMatrix(vr::EVREye eEye, float fNearZ, floa
 	// It looks like there aren't any functions in glm that can take different l/r/t/b FOV values, so do it ourselves
 	// Also calculate the projection matrix as row major (so one column determines one value when multiplied with a
 	// vector) and then transpose it back to being a column-major vector.
-	const XrFovf& fov = views[eEye].fov;
+	const XrFovf fov = XrSharedFrustum() ? XrRenderFov(eEye) : views[eEye].fov;
 
 	float twoNear = fNearZ * 2;
 	float tanL = tanf(fov.angleLeft);
@@ -84,7 +139,7 @@ void XrHMD::GetProjectionRaw(vr::EVREye eEye, float* pfLeft, float* pfRight, flo
 	const std::array<XrView, XruEyeCount>& views = cachedViews.views;
 	OOVR_FALSE_ABORT(cachedViews.viewCount == XruEyeCount);
 
-	const XrFovf& fov = views[eEye].fov;
+	const XrFovf fov = XrSharedFrustum() ? XrRenderFov(eEye) : views[eEye].fov;
 
 	/**
 	 * With a straight passthrough:

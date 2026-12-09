@@ -292,7 +292,17 @@ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VR
 
 ovr_enum_t BaseCompositor::SubmitWithArrayIndex(vr::EVREye eye, const vr::Texture_t* texture, uint32_t idx, const vr::VRTextureBounds_t* bounds, vr::EVRSubmitFlags submitFlags)
 {
-	return Submit(eye, &texture[idx], bounds, submitFlags);
+	// the index picks a layer of the texture, which Submit takes as Vulkan array data
+	if (texture->eType == TextureType_Vulkan && texture->handle && !(submitFlags & Submit_VulkanTextureWithArrayData)) {
+		vr::VRVulkanTextureArrayData_t layer = {};
+		static_cast<vr::VRVulkanTextureData_t&>(layer) = *(const vr::VRVulkanTextureData_t*)texture->handle;
+		layer.m_unArrayIndex = idx;
+		layer.m_unArraySize = idx + 1;
+		vr::Texture_t t = *texture;
+		t.handle = &layer;
+		return Submit(eye, &t, bounds, (vr::EVRSubmitFlags)(submitFlags | Submit_VulkanTextureWithArrayData));
+	}
+	return Submit(eye, texture, bounds, submitFlags);
 }
 
 void BaseCompositor::ClearLastSubmittedFrame()
@@ -599,4 +609,17 @@ ovr_enum_t BaseCompositor::GetLastPosePredictionIDs(uint32_t* pRenderPosePredict
 ovr_enum_t BaseCompositor::GetPosesForFrame(uint32_t unPosePredictionID, TrackedDevicePose_t* pPoseArray, uint32_t unPoseArrayCount)
 {
 	STUBBED();
+}
+
+// ---- IVRCompositor_029 ----
+
+ovr_enum_t BaseCompositor::GetSubmitTexture(vr::Texture_t* pOutTexture, bool* pNeedsFlush, OOVR_EVRCompositorTextureUsage eUsage,
+    const vr::Texture_t* pTexture, const vr::VRTextureBounds_t* pBounds, vr::EVRSubmitFlags nSubmitFlags)
+{
+	// No shared texture of our own: the app submits the texture it rendered, as is
+	if (pOutTexture && pTexture)
+		*pOutTexture = *pTexture;
+	if (pNeedsFlush)
+		*pNeedsFlush = false;
+	return VRCompositorError_None;
 }

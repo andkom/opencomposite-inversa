@@ -875,3 +875,40 @@ void BaseSystem::ResetSeatedZeroPose()
 		}
 	}
 }
+
+// ---- IVRSystem_026 ----
+
+vr::EVRInitError BaseSystem::SetSDKVersion(uint32_t nVersionMajor, uint32_t nVersionMinor, uint32_t nVersionBuild)
+{
+	return vr::VRInitError_None;
+}
+
+bool BaseSystem::PollNextEventWithPoseAndOverlays(vr::ETrackingUniverseOrigin eOrigin, vr::VREvent_t* pEvent, uint32_t uncbVREvent,
+    vr::TrackedDevicePose_t* pTrackedDevicePose, vr::VROverlayHandle_t* pulOverlayHandle)
+{
+	// We don't route events to overlays, so none of them target one
+	if (pulOverlayHandle)
+		*pulOverlayHandle = vr::k_ulOverlayHandleInvalid;
+	return PollNextEventWithPose(eOrigin, pEvent, uncbVREvent, pTrackedDevicePose);
+}
+
+bool BaseSystem::GetEyeTrackedFoveationCenter(vr::HmdVector2_t* pNdcLeft, vr::HmdVector2_t* pNdcRight)
+{
+	return false; // no eye tracker
+}
+
+bool BaseSystem::GetEyeTrackedFoveationCenterForProjection(const vr::HmdMatrix44_t* pProjMat, vr::HmdVector2_t* pNdc)
+{
+	return false;
+}
+
+bool BaseSystem::ComputeDistortionSet(vr::EVREye eEye, vr::EVRDistortionChannel eChannel, bool bAsNormalizedDeviceCoordinates,
+    uint32_t nNumCoordinates, const vr::DistortionCoordinate_t* pInput, vr::DistortionCoordinate_t* pOutput)
+{
+	// The OpenXR runtime does distortion, so the app sees an undistorted image
+	if (!pInput || !pOutput)
+		return false;
+	for (uint32_t i = 0; i < nNumCoordinates; i++)
+		pOutput[i] = pInput[i];
+	return true;
+}

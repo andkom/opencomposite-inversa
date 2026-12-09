@@ -4,6 +4,7 @@
 
 #include "XrBackend.h"
 #include "XrGenericTracker.h"
+#include "XrHMD.h"
 #include "generated/interfaces/vrtypes.h"
 
 #ifdef _WIN32
@@ -451,8 +452,10 @@ void XrBackend::StoreEyeTexture(
 	Compositor& comp = *compPtr;
 
 	// If the session is inactive, we may be unable to write to the surface
-	if (sessionActive && renderingFrame)
+	if (sessionActive && renderingFrame) {
 		comp.Invoke(texture, bounds, layer.subImage, (XruEye)eye, submitFlags);
+		XrCropToEye(eye, layer.subImage.imageRect);
+	}
 
 	submittedEyeTextures = true;
 

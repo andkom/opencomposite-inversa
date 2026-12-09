@@ -973,3 +973,16 @@ EVROverlayError BaseOverlay::WaitFrameSync(uint32_t nTimeoutMs)
 {
 	STUBBED();
 }
+
+// ---- IVROverlay_028: subviews become ordinary overlays (no 2D compositing into a parent) ----
+
+vr::EVROverlayError BaseOverlay::CreateSubviewOverlay(vr::VROverlayHandle_t parentOverlayHandle, const char* pchSubviewOverlayKey,
+    const char* pchSubviewOverlayName, vr::VROverlayHandle_t* pSubviewOverlayHandle)
+{
+	return CreateOverlay(pchSubviewOverlayKey, pchSubviewOverlayName, pSubviewOverlayHandle);
+}
+
+vr::EVROverlayError BaseOverlay::SetSubviewPosition(vr::VROverlayHandle_t ulOverlayHandle, float fX, float fY)
+{
+	return vr::VROverlayError_None;
+}

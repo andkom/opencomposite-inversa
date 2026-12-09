@@ -130,6 +130,15 @@ VR_INTERFACE void* VR_CALLTYPE VR_GetGenericInterface(const char* interfaceVersi
 		return impl;
 	}
 
+	// Linux SteamVR's internal shared-buffer (dmabuf) interface: there is no SteamVR compositor
+	// to share with, so report it absent and let the game take its ordinary submit path
+	if (strncmp(interfaceVersion, "IVRIPCResourceManagerClient_", 28) == 0) {
+		OOVR_LOGF("Not providing %s (no SteamVR compositor)", interfaceVersion);
+		if (error)
+			*error = VRInitError_Init_InterfaceNotFound;
+		return nullptr;
+	}
+
 	OOVR_LOG(interfaceVersion);
 	OOVR_MESSAGE(interfaceVersion, "Missing interface");
 	ERR("unknown/unsupported interface " + string(interfaceVersion));

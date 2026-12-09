@@ -2933,3 +2933,20 @@ ITrackedDevice::TrackedDeviceType BaseInput::ParseAndRemoveHandPrefix(std::strin
 
 	return ITrackedDevice::HAND_NONE;
 }
+
+// ---- IVRInput_011: no eye tracker, so the action is always inactive ----
+
+EVRInputError BaseInput::GetEyeTrackingDataRelativeToNow(vr::VRActionHandle_t action, vr::ETrackingUniverseOrigin eOrigin,
+    float fPredictedSecondsFromNow, vr::VREyeTrackingData_t* pEyeTrackingData, uint32_t ulEyeTrackingDataSize)
+{
+	return GetEyeTrackingDataForNextFrame(action, eOrigin, pEyeTrackingData, ulEyeTrackingDataSize);
+}
+
+EVRInputError BaseInput::GetEyeTrackingDataForNextFrame(vr::VRActionHandle_t action, vr::ETrackingUniverseOrigin eOrigin,
+    vr::VREyeTrackingData_t* pEyeTrackingData, uint32_t ulEyeTrackingDataSize)
+{
+	if (!pEyeTrackingData || ulEyeTrackingDataSize < sizeof(vr::VREyeTrackingData_t))
+		return vr::VRInputError_WrongType;
+	memset(pEyeTrackingData, 0, sizeof(vr::VREyeTrackingData_t));
+	return vr::VRInputError_None;
+}
